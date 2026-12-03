@@ -20,12 +20,11 @@ The published target in the project brief is a test ROC-AUC of at least 0.75. Th
 Python 3.12 is enough.
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
+python -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-python -m src.pipeline            # clean, train, calibrate, build credit.db (~20 s)
-python -m src.extra_evaluation    # bootstrap, McNemar, permutation (~80 s)
-streamlit run app.py              # open the dashboard (port 8765)
-pytest                            # run the 53 tests
+python -m src.pipeline
+streamlit run app.py --server.port 8765 --server.address 0.0.0.0
 ```
 
 The pipeline reads `data/raw/default_of_credit_card_clients.xls` (already included; it is also downloaded from UCI if missing), writes `data/credit.db`, and writes `data/model.joblib`. Training usually finishes in under a minute.

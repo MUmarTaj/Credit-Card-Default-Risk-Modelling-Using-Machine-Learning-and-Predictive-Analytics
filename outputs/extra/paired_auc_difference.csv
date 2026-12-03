@@ -1,0 +1,3 @@
+comparison,auc_difference,ci_low,ci_high,share_of_draws_rf_better
+random_forest - logistic_regression,0.035408964032180745,0.02642535731329458,0.04478462718110983,1.0
+random_forest - decision_tree,0.006452433781196754,0.0005709205573566163,0.012188138520694386,0.983
