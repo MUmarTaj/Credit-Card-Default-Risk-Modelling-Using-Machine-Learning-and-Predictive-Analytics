@@ -1,3 +1,6 @@
+# Performs statistical tests on the dataset.
+# Shows the results of the project hypotheses.
+
 """Five simple tests that link repayment behaviour to the historical default rate."""
 
 from __future__ import annotations
@@ -9,6 +12,7 @@ from scipy.stats import chi2_contingency
 
 def _rates_table(left: pd.Series, right: pd.Series) -> tuple[float, float, float, float]:
     """Pearson chi-square for two groups. Returns statistic, p, left rate, right rate."""
+    # Count defaults and non-defaults in each group.
     table = np.array(
         [
             [int((left == 0).sum()), int((left == 1).sum())],
@@ -26,12 +30,14 @@ def _pct(rate: float) -> str:
 
 
 def _p_text(p_value: float) -> str:
+    # Display very small p-values in a shorter format.
     if p_value < 0.001:
         return "< 0.001"
     return f"{p_value:.3f}"
 
 
 def _directed(statement_holds: bool, p_value: float, supported_text: str, reversed_text: str) -> str:
+    # Decide whether the result supports the expected relationship.
     if p_value >= 0.05:
         return f"Not supported at the 5% level. {supported_text}"
     if statement_holds:
@@ -47,6 +53,7 @@ def evaluate_hypotheses(frame: pd.DataFrame) -> list[dict]:
     results = []
     y = frame["default_next_month"].astype(int)
 
+    # Hypothesis 1: Compare customers with and without late repayments.
     late = frame["late_count"] >= 1
     stat, p_value, late_rate, none_rate = _rates_table(y[late], y[~late])
     text = (
@@ -67,6 +74,7 @@ def evaluate_hypotheses(frame: pd.DataFrame) -> list[dict]:
         }
     )
 
+    # Hypothesis 2: Compare default rates across credit utilisation groups.
     quartiles = pd.qcut(frame["util_recent_raw"], 4, labels=False, duplicates="drop")
     low_util = quartiles == quartiles.min()
     high_util = quartiles == quartiles.max()
@@ -89,6 +97,7 @@ def evaluate_hypotheses(frame: pd.DataFrame) -> list[dict]:
         }
     )
 
+    # Hypothesis 3: Compare recorded payments with positive statement amounts.
     positive_bill = frame["bill_amt1"] > 0
     short_pay = positive_bill & (frame["pay_ratio_recent_raw"] < 1)
     covered = positive_bill & (frame["pay_ratio_recent_raw"] >= 1)
@@ -114,6 +123,7 @@ def evaluate_hypotheses(frame: pd.DataFrame) -> list[dict]:
         }
     )
 
+    # Hypothesis 4: Compare customers with low and high credit limits.
     limit_q = pd.qcut(frame["limit_bal"], 4, labels=False, duplicates="drop")
     low_limit = limit_q == limit_q.min()
     high_limit = limit_q == limit_q.max()
@@ -136,6 +146,7 @@ def evaluate_hypotheses(frame: pd.DataFrame) -> list[dict]:
         }
     )
 
+    # Hypothesis 5: Check whether default rates differ across education groups.
     labels = {1: "Graduate school", 2: "University", 3: "High school", 4: "Other"}
     rows = []
     rate_bits = []
