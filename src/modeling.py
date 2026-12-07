@@ -1,3 +1,6 @@
+# Trains and evaluates the machine learning models.
+# Selects the best model and decision threshold.
+
 """Train a small set of classifiers, calibrate them, and pick a cost-based threshold."""
 
 from __future__ import annotations
@@ -34,6 +37,8 @@ from src.config import (
 )
 from src.features import protected_matrix
 
+
+# Store the main settings used for each model.
 PARAM_NOTES = {
     "logistic_regression": "Standardised inputs, class_weight balanced, C=1, lbfgs.",
     "decision_tree": "max_depth 5, min_samples_leaf 80, class_weight balanced.",
@@ -43,6 +48,7 @@ PARAM_NOTES = {
 
 
 def make_pipeline(name: str) -> Pipeline:
+    # Select the machine learning algorithm and its settings.
     if name == "logistic_regression":
         clf = LogisticRegression(
             C=1.0,
@@ -74,6 +80,7 @@ def make_pipeline(name: str) -> Pipeline:
 
 
 def risk_tier(probability: float, threshold: float) -> str:
+    # Convert the predicted probability into a simple risk category.
     if probability >= threshold:
         return "High"
     if probability >= threshold / 2:
@@ -95,6 +102,8 @@ def select_threshold(
     """
     y_true = np.asarray(y_true).astype(int)
     proba = np.asarray(proba, dtype=float)
+
+    # Test different probability thresholds.
     candidates = np.round(np.arange(0.02, 0.99, 0.01), 2)
     rows = []
     for threshold in candidates:
@@ -118,6 +127,8 @@ def select_threshold(
             }
         )
     frame = pd.DataFrame(rows)
+
+    # Choose the lowest-cost threshold that meets the minimum recall.
     eligible = frame[frame["recall"] >= min_recall - 1e-12]
     if len(eligible):
         eligible = eligible.sort_values(
@@ -141,6 +152,7 @@ def select_threshold(
 
 
 def evaluate(y_true, proba, threshold: float) -> dict:
+    # Calculate model performance using the selected threshold.
     y_true = np.asarray(y_true).astype(int)
     proba = np.asarray(proba, dtype=float)
     pred = proba >= threshold
@@ -167,6 +179,7 @@ def evaluate(y_true, proba, threshold: float) -> dict:
 
 
 def _importances(name: str, pipe: Pipeline) -> pd.DataFrame:
+    # Extract the importance of each feature from the trained model.
     clf = pipe.named_steps["clf"]
     if name == "logistic_regression":
         signed = clf.coef_.ravel()
@@ -188,6 +201,7 @@ def _importances(name: str, pipe: Pipeline) -> pd.DataFrame:
 
 
 def _calibration_bins(y_true, proba, n_bins: int = 10) -> pd.DataFrame:
+    # Group predicted probabilities to compare them with actual default rates.
     y_true = np.asarray(y_true).astype(int)
     proba = np.asarray(proba, dtype=float)
     try:
@@ -210,6 +224,7 @@ def _calibration_bins(y_true, proba, n_bins: int = 10) -> pd.DataFrame:
 
 
 def _age_band(age: pd.Series) -> pd.Series:
+    # Group customer ages into bands for fairness analysis.
     return pd.cut(
         age,
         bins=[0, 25, 30, 35, 40, 50, 200],
@@ -219,6 +234,7 @@ def _age_band(age: pd.Series) -> pd.Series:
 
 
 def _group_rows(attribute: str, labels: pd.Series, y_true, proba, pred) -> list[dict]:
+    # Calculate model results separately for each customer group.
     rows = []
     frame = pd.DataFrame({"label": labels.astype(str), "y": y_true, "p": proba, "pred": pred})
     for label, part in frame.groupby("label"):
@@ -245,6 +261,7 @@ def _group_rows(attribute: str, labels: pd.Series, y_true, proba, pred) -> list[
 
 
 def _error_profiles(customers: pd.DataFrame, y_true, pred) -> pd.DataFrame:
+    # Identify correct predictions and the two types of prediction errors.
     y_true = np.asarray(y_true).astype(int)
     pred = np.asarray(pred).astype(int)
     outcome = np.full(len(y_true), "TN", dtype=object)
@@ -277,6 +294,7 @@ def _error_profiles(customers: pd.DataFrame, y_true, pred) -> pd.DataFrame:
 
 
 def score_features(features: pd.DataFrame, artifact: dict) -> np.ndarray:
+    # Use the saved model and calibration to calculate default probabilities.
     matrix = features[artifact["features"]].to_numpy(dtype=float)
     raw = artifact["pipeline"].predict_proba(matrix)[:, 1]
     calibrated = artifact["isotonic"].predict(raw)
@@ -285,11 +303,14 @@ def score_features(features: pd.DataFrame, artifact: dict) -> np.ndarray:
 
 def run_study(customers: pd.DataFrame, features: pd.DataFrame) -> dict:
     """Fit the models. The test split is not used to choose the model or the threshold."""
+    # Combine customer information with the calculated model features.
     overlap = [col for col in features.columns if col in customers.columns and col != "customer_id"]
     merged = customers.merge(features.drop(columns=overlap), on="customer_id", how="inner").reset_index(drop=True)
     y = merged["default_next_month"].to_numpy(dtype=int)
     x = merged[MODEL_FEATURES].to_numpy(dtype=float)
     index = np.arange(len(merged))
+
+    # Split the data into training, validation and test sets.
     train_idx, test_idx = train_test_split(
         index, test_size=TEST_SIZE, stratify=y, random_state=SEED
     )
@@ -304,6 +325,7 @@ def run_study(customers: pd.DataFrame, features: pd.DataFrame) -> dict:
     split[test_idx] = "test"
     merged["data_split"] = split
 
+    # Set up cross-validation and the models to compare.
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED)
     runs = []
     fitted = {}
@@ -342,9 +364,13 @@ def run_study(customers: pd.DataFrame, features: pd.DataFrame) -> dict:
         )
         pipe.fit(x[fit_idx], y[fit_idx])
         raw_val = pipe.predict_proba(x[val_idx])[:, 1]
+
+        # Calibrate predicted probabilities using the validation data.
         isotonic = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0)
         isotonic.fit(raw_val, y[val_idx])
         cal_val = isotonic.predict(raw_val)
+
+        # Select a threshold using validation data, then evaluate on the test data.
         best, _, rule = select_threshold(y[val_idx], cal_val)
         cal_test = isotonic.predict(pipe.predict_proba(x[test_idx])[:, 1])
         metrics = evaluate(y[test_idx], cal_test, best["threshold"])
@@ -367,6 +393,7 @@ def run_study(customers: pd.DataFrame, features: pd.DataFrame) -> dict:
         }
         importance_frames.append(_importances(name, pipe))
 
+    # Select the model with the highest average cross-validation ROC-AUC.
     candidates = [row for row in runs if row["model_name"] != "baseline"]
     winner_name = max(candidates, key=lambda row: row["cv_auc_mean"])["model_name"]
     for row in runs:
@@ -387,6 +414,7 @@ def run_study(customers: pd.DataFrame, features: pd.DataFrame) -> dict:
         }
     )
 
+    # Prepare test-set predictions for fairness and error analysis.
     test_customers = merged.iloc[test_idx].reset_index(drop=True)
     test_proba = cal_all[test_idx]
     test_pred = (test_proba >= threshold).astype(int)
@@ -400,6 +428,7 @@ def run_study(customers: pd.DataFrame, features: pd.DataFrame) -> dict:
     )
     fairness_rows += _group_rows("Age band", _age_band(test_customers["age"]), y[test_idx], test_proba, test_pred)
 
+    # Compare different costs for missed defaults and false alarms.
     cost_rows = []
     for ratio in (1.0, 3.0, 5.0):
         best, _, _ = select_threshold(
@@ -417,6 +446,7 @@ def run_study(customers: pd.DataFrame, features: pd.DataFrame) -> dict:
             }
         )
 
+    # Compare performance with a separate model that also includes protected attributes.
     print("Comparing a model that also sees protected attributes...", flush=True)
     protected_x, _ = protected_matrix(merged, merged)
     side = make_pipeline(winner_name)
@@ -424,6 +454,7 @@ def run_study(customers: pd.DataFrame, features: pd.DataFrame) -> dict:
     side_auc = float(roc_auc_score(y[test_idx], side.predict_proba(protected_x[test_idx])[:, 1]))
     deployed_auc = float(next(row["roc_auc"] for row in runs if row["model_name"] == winner_name))
 
+    # Store reference values to help explain customer scores.
     reference = pd.DataFrame(
         [
             {"feature": "late_count", "label": "Late months in six", "median": float(merged["late_count"].median()), "p75": float(merged["late_count"].quantile(0.75))},
@@ -434,6 +465,7 @@ def run_study(customers: pd.DataFrame, features: pd.DataFrame) -> dict:
         ]
     )
 
+    # Save the selected model, calibration method and project results.
     artifact = {
         "pipeline": winner["pipeline"],
         "isotonic": winner["isotonic"],
