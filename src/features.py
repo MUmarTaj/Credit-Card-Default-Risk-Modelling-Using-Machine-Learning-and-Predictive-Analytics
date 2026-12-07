@@ -1,3 +1,6 @@
+# Creates useful features from the cleaned customer data.
+# Prepares the data for machine learning models.
+
 """Behaviour features that are known before the prediction month."""
 
 from __future__ import annotations
@@ -19,6 +22,8 @@ def _payment_ratios(bills: pd.DataFrame, payments: pd.DataFrame) -> pd.DataFrame
     for bill_col, pay_col in zip(BILL_COLS, PAMT_COLS):
         bill = bills[bill_col].to_numpy(dtype=float)
         pay = payments[pay_col].to_numpy(dtype=float)
+
+        # Calculate payment ratios only when the bill amount is positive.
         ratio = np.ones(len(bill), dtype=float)
         np.divide(pay, bill, out=ratio, where=bill > 0)
         ratios[bill_col] = ratio
@@ -33,15 +38,19 @@ def add_features(customers: pd.DataFrame) -> pd.DataFrame:
     The uncapped recent values are kept for display. A ratio of 1 on a zero or negative
     statement amount is a calculation convention, not evidence of payment in full.
     """
+    # Collect credit limits, repayment status, bills and payments.
     limit = customers["limit_bal"].astype(float).replace(0, np.nan)
     pays = customers[PAY_COLS].astype(float)
     bills = customers[BILL_COLS].astype(float)
     payments = customers[PAMT_COLS].astype(float)
+
+    # Calculate credit utilisation and payment ratios.
     utils = bills.div(limit, axis=0)
     utils_capped = utils.clip(-1, 5)
     ratios = _payment_ratios(bills, payments)
     ratios_capped = ratios.clip(0, 5)
 
+    # Create the main behaviour features for each customer.
     features = pd.DataFrame(
         {
             "customer_id": customers["customer_id"].to_numpy(),
@@ -60,6 +69,8 @@ def add_features(customers: pd.DataFrame) -> pd.DataFrame:
             "payment_trend": ((payments["pay_amt1"] - payments["pay_amt6"]) / limit).astype(float),
         }
     )
+
+    # Add the six months of repayment status to the feature table.
     for column in PAY_COLS:
         features[column] = pays[column].to_numpy()
     return features[FEATURE_COLS]
@@ -70,7 +81,10 @@ def protected_matrix(customers: pd.DataFrame, features: pd.DataFrame) -> tuple[n
 
     Used only for the side-by-side comparison. The deployed score does not use it.
     """
+    # Start with the normal model features.
     base = features[MODEL_FEATURES].to_numpy(dtype=float)
+
+    # Add protected attributes for the separate comparison and fairness analysis.
     extra = pd.DataFrame(
         {
             "age": customers["age"].astype(float),
