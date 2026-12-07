@@ -1,16 +1,24 @@
+# Manages the project's SQLite database.
+# Stores and retrieves customer and prediction data.
+
 """SQLite schema, loaders, and the small set of reads the dashboard needs."""
 
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from src.config import CUSTOMER_COLS, DB_PATH, FEATURE_COLS
 
-PKT = timezone(timedelta(hours=5))
+# # UK local time, automatically handling GMT and British Summer Time.
+UK_TZ = ZoneInfo("Europe/London")
 
+# Defines all database tables, their columns, relationships and indexes.
+# The database stores customer information, model results, predictions
+# and evaluation results used by the dashboard.
 SCHEMA = """
 PRAGMA foreign_keys = ON;
 
@@ -182,11 +190,14 @@ CREATE TABLE study_meta (
     value TEXT NOT NULL
 );
 
+-- These indexes help speed up common searches and filters in the dashboard.
 CREATE INDEX idx_customers_split ON customers(data_split);
 CREATE INDEX idx_customers_source ON customers(source);
 CREATE INDEX idx_customers_default ON customers(default_next_month);
 """
 
+# Combines customer details, calculated features and prediction results
+# into one view so the dashboard can retrieve them with a single query.
 VIEW = """
 CREATE VIEW customer_view AS
 SELECT
@@ -207,19 +218,30 @@ LEFT JOIN predictions p ON p.customer_id = c.customer_id;
 """
 
 
-def now_pkt() -> str:
-    return datetime.now(PKT).strftime("%Y-%m-%d %H:%M PKT")
-
+def now_uk() -> str:
+    # Returns the current date and time in UK local time.
+    # This timestamp is saved with each manually created prediction.
+    return datetime.now(UK_TZ).strftime("%Y-%m-%d %H:%M %Z")
 
 def connect(path=DB_PATH) -> sqlite3.Connection:
+    # Make sure the folder for the database exists before connecting.
     path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Open the SQLite database and allow the connection to be used
+    # across different threads, which is useful for the dashboard.
     conn = sqlite3.connect(path, check_same_thread=False)
+
+    # Return database rows using column names as well as positions.
     conn.row_factory = sqlite3.Row
+
+    # Enable foreign key checks to maintain relationships between tables.
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
 def rebuild(conn: sqlite3.Connection) -> None:
+    # Remove the existing database tables and view so the study
+    # can be rebuilt with a clean and consistent database structure.
     conn.executescript(
         """
         PRAGMA foreign_keys = OFF;
@@ -240,35 +262,50 @@ def rebuild(conn: sqlite3.Connection) -> None:
         DROP TABLE IF EXISTS study_meta;
         """
     )
+
+    # Create all tables and indexes again using the schema defined above.
     conn.executescript(SCHEMA)
     conn.commit()
 
 
 def write_table(conn: sqlite3.Connection, name: str, frame: pd.DataFrame) -> None:
+    # Add the DataFrame records to the specified database table.
+    # Append is used so existing records are not replaced.
     frame.to_sql(name, conn, if_exists="append", index=False)
 
 
 def create_view(conn: sqlite3.Connection) -> None:
+    # Recreate the customer view so it uses the latest table structure.
     conn.execute("DROP VIEW IF EXISTS customer_view")
     conn.executescript(VIEW)
     conn.commit()
 
 
 def read_sql(conn: sqlite3.Connection, sql: str, params: tuple | list = ()) -> pd.DataFrame:
+    # Run an SQL query and return the results as a Pandas DataFrame.
+    # Parameters can be supplied separately to safely pass query values.
     return pd.read_sql_query(sql, conn, params=params)
 
 
 def meta_dict(conn: sqlite3.Connection) -> dict[str, str]:
+    # Read the study metadata and convert it into a Python dictionary.
+    # This makes it easier for other parts of the project to access it.
     rows = conn.execute("SELECT key, value FROM study_meta").fetchall()
     return {row["key"]: row["value"] for row in rows}
 
 
 def next_manual_id(conn: sqlite3.Connection) -> int:
+    # Find the highest customer ID already assigned to a manual case.
+    # Manual IDs start at 100001 to keep them separate from dataset IDs.
     current = conn.execute(
         "SELECT COALESCE(MAX(customer_id), 0) FROM customers WHERE source = 'manual'"
     ).fetchone()[0]
+
+    # If no manual cases exist, use the first manual customer ID.
     if not current:
         return 100001
+
+    # Otherwise, return the next available ID.
     return int(current) + 1
 
 
@@ -281,23 +318,38 @@ def insert_manual(
     model_name: str,
 ) -> int:
     """Store one fictional case and its score. Returns the new customer id."""
+
+    # Generate a unique ID and prepare the customer information.
+    # Manual cases are marked separately from the original dataset.
     customer_id = next_manual_id(conn)
     customer = dict(raw_row)
     customer["customer_id"] = customer_id
     customer["source"] = "manual"
     customer["data_split"] = "manual"
+
+    # A manually entered fictional case has no known actual default outcome.
     customer["default_next_month"] = None
+
+    # Save the customer's original information in the customers table.
     conn.execute(
         f"INSERT INTO customers ({', '.join(CUSTOMER_COLS)}) VALUES ({', '.join('?' for _ in CUSTOMER_COLS)})",
         [customer[col] for col in CUSTOMER_COLS],
     )
+
+    # Add the generated features and connect them to the same customer ID.
     features = dict(feature_row)
     features["customer_id"] = customer_id
     conn.execute(
         f"INSERT INTO features ({', '.join(FEATURE_COLS)}) VALUES ({', '.join('?' for _ in FEATURE_COLS)})",
         [features[col] for col in FEATURE_COLS],
     )
+
+    # Assign a risk tier based on the predicted probability and threshold.
+    # Scores at or above the threshold are classified as High risk.
     tier_name = "High" if probability >= threshold else "Medium" if probability >= threshold / 2 else "Low"
+
+    # Save the prediction, including its probability, decision threshold,
+    # predicted outcome, risk category and creation time.
     conn.execute(
         """
         INSERT INTO predictions (
@@ -311,8 +363,10 @@ def insert_manual(
             float(threshold),
             int(probability >= threshold),
             tier_name,
-            now_pkt(),
+            now_uk(),
         ),
     )
+
+    # Commit all three records so the new case and its prediction are saved.
     conn.commit()
     return customer_id
