@@ -1,185 +1,101 @@
-# Performs statistical tests on the dataset.
-# Shows the results of the project hypotheses.
+# Creates useful features from the cleaned customer data.
+# Prepares the data for machine learning models.
 
-"""Five simple tests that link repayment behaviour to the historical default rate."""
+"""Behaviour features that are known before the prediction month."""
 
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy.stats import chi2_contingency
+
+from src.config import BILL_COLS, FEATURE_COLS, MODEL_FEATURES, PAMT_COLS, PAY_COLS
 
 
-def _rates_table(left: pd.Series, right: pd.Series) -> tuple[float, float, float, float]:
-    """Pearson chi-square for two groups. Returns statistic, p, left rate, right rate."""
-    # Count defaults and non-defaults in each group.
-    table = np.array(
-        [
-            [int((left == 0).sum()), int((left == 1).sum())],
-            [int((right == 0).sum()), int((right == 1).sum())],
-        ]
-    )
-    statistic, p_value, _, _ = chi2_contingency(table, correction=False)
-    left_rate = float(left.mean()) if len(left) else float("nan")
-    right_rate = float(right.mean()) if len(right) else float("nan")
-    return float(statistic), float(p_value), left_rate, right_rate
+def _payment_ratios(bills: pd.DataFrame, payments: pd.DataFrame) -> pd.DataFrame:
+    """Recorded payment relative to the same-month statement amount.
 
-
-def _pct(rate: float) -> str:
-    return f"{100 * rate:.1f}%"
-
-
-def _p_text(p_value: float) -> str:
-    # Display very small p-values in a shorter format.
-    if p_value < 0.001:
-        return "< 0.001"
-    return f"{p_value:.3f}"
-
-
-def _directed(statement_holds: bool, p_value: float, supported_text: str, reversed_text: str) -> str:
-    # Decide whether the result supports the expected relationship.
-    if p_value >= 0.05:
-        return f"Not supported at the 5% level. {supported_text}"
-    if statement_holds:
-        return f"Supported. {supported_text}"
-    return f"Not supported. The difference goes the other way. {reversed_text}"
-
-
-def evaluate_hypotheses(frame: pd.DataFrame) -> list[dict]:
-    """Test risk-factor statements on the cleaned historical rows.
-
-    `frame` needs the customer columns plus late_count, util_recent_raw, and pay_ratio_recent_raw.
+    When the statement amount is positive, the ratio is payment divided by that amount.
+    When the statement amount is zero or negative, the ratio is set to 1.
+    That assignment is a calculation convention. It does not show that a bill was paid in full.
     """
-    results = []
-    y = frame["default_next_month"].astype(int)
+    ratios = pd.DataFrame(index=bills.index)
+    for bill_col, pay_col in zip(BILL_COLS, PAMT_COLS):
+        bill = bills[bill_col].to_numpy(dtype=float)
+        pay = payments[pay_col].to_numpy(dtype=float)
 
-    # Hypothesis 1: Compare customers with and without late repayments.
-    late = frame["late_count"] >= 1
-    stat, p_value, late_rate, none_rate = _rates_table(y[late], y[~late])
-    text = (
-        f"Default rate with at least one late month: {_pct(late_rate)} "
-        f"(n={int(late.sum()):,}). With none: {_pct(none_rate)} (n={int((~late).sum()):,}). "
-        f"Chi-square {stat:.1f}, p {_p_text(p_value)}."
-    )
-    results.append(
+        # Calculate payment ratios only when the bill amount is positive.
+        ratio = np.ones(len(bill), dtype=float)
+        np.divide(pay, bill, out=ratio, where=bill > 0)
+        ratios[bill_col] = ratio
+    return ratios
+
+
+def add_features(customers: pd.DataFrame) -> pd.DataFrame:
+    """Build one feature row per customer.
+
+    Utilisation, and the recorded payment relative to the same-month statement amount,
+    are capped before they enter the model so a tiny statement cannot produce an extreme value.
+    The uncapped recent values are kept for display. A ratio of 1 on a zero or negative
+    statement amount is a calculation convention, not evidence of payment in full.
+    """
+    # Collect credit limits, repayment status, bills and payments.
+    limit = customers["limit_bal"].astype(float).replace(0, np.nan)
+    pays = customers[PAY_COLS].astype(float)
+    bills = customers[BILL_COLS].astype(float)
+    payments = customers[PAMT_COLS].astype(float)
+
+    # Calculate credit utilisation and payment ratios.
+    utils = bills.div(limit, axis=0)
+    utils_capped = utils.clip(-1, 5)
+    ratios = _payment_ratios(bills, payments)
+    ratios_capped = ratios.clip(0, 5)
+
+    # Create the main behaviour features for each customer.
+    features = pd.DataFrame(
         {
-            "hypothesis_id": 1,
-            "statement": "Customers with at least one late repayment month have a higher next-month default rate than customers with no late month.",
-            "test_name": "Chi-square, late month vs none",
-            "statistic": stat,
-            "p_value": p_value,
-            "group_a_rate": late_rate,
-            "group_b_rate": none_rate,
-            "conclusion": _directed(late_rate > none_rate, p_value, text, text),
+            "customer_id": customers["customer_id"].to_numpy(),
+            "log_limit": np.log1p(customers["limit_bal"].astype(float).clip(lower=0)),
+            "late_count": (pays >= 1).sum(axis=1).astype(float),
+            "max_delay": pays.max(axis=1).astype(float),
+            "mean_pay_status": pays.mean(axis=1).astype(float),
+            "util_recent": utils_capped["bill_amt1"].astype(float),
+            "util_mean": utils_capped.mean(axis=1).astype(float),
+            "util_max": utils_capped.max(axis=1).astype(float),
+            "util_recent_raw": utils["bill_amt1"].astype(float),
+            "pay_ratio_recent": ratios_capped["bill_amt1"].astype(float),
+            "pay_ratio_mean": ratios_capped.mean(axis=1).astype(float),
+            "pay_ratio_recent_raw": ratios["bill_amt1"].astype(float),
+            "bill_trend": ((bills["bill_amt1"] - bills["bill_amt6"]) / limit).astype(float),
+            "payment_trend": ((payments["pay_amt1"] - payments["pay_amt6"]) / limit).astype(float),
         }
     )
 
-    # Hypothesis 2: Compare default rates across credit utilisation groups.
-    quartiles = pd.qcut(frame["util_recent_raw"], 4, labels=False, duplicates="drop")
-    low_util = quartiles == quartiles.min()
-    high_util = quartiles == quartiles.max()
-    stat, p_value, high_rate, low_rate = _rates_table(y[high_util], y[low_util])
-    text = (
-        f"Highest utilisation quartile: {_pct(high_rate)} (n={int(high_util.sum()):,}). "
-        f"Lowest quartile: {_pct(low_rate)} (n={int(low_util.sum()):,}). "
-        f"Chi-square {stat:.1f}, p {_p_text(p_value)}."
-    )
-    results.append(
-        {
-            "hypothesis_id": 2,
-            "statement": "Customers in the highest quartile of recent credit utilisation default more often than those in the lowest quartile.",
-            "test_name": "Chi-square, utilisation quartiles",
-            "statistic": stat,
-            "p_value": p_value,
-            "group_a_rate": high_rate,
-            "group_b_rate": low_rate,
-            "conclusion": _directed(high_rate > low_rate, p_value, text, text),
-        }
-    )
+    # Add the six months of repayment status to the feature table.
+    for column in PAY_COLS:
+        features[column] = pays[column].to_numpy()
+    return features[FEATURE_COLS]
 
-    # Hypothesis 3: Compare recorded payments with positive statement amounts.
-    positive_bill = frame["bill_amt1"] > 0
-    short_pay = positive_bill & (frame["pay_ratio_recent_raw"] < 1)
-    covered = positive_bill & (frame["pay_ratio_recent_raw"] >= 1)
-    stat, p_value, short_rate, covered_rate = _rates_table(y[short_pay], y[covered])
-    text = (
-        f"Recorded payment relative to the same-month statement amount is below 1: {_pct(short_rate)} "
-        f"(n={int(short_pay.sum()):,}). The ratio is at least 1: {_pct(covered_rate)} "
-        f"(n={int(covered.sum()):,}). This compares recorded amounts. It does not show that a particular "
-        f"bill was paid in full. Rows with no positive statement amount are left out. Setting the ratio to 1 "
-        f"when a statement amount is zero or negative is a calculation convention, and those rows are not in "
-        f"this comparison. Chi-square {stat:.1f}, p {_p_text(p_value)}."
-    )
-    results.append(
-        {
-            "hypothesis_id": 3,
-            "statement": "When the recent statement amount is positive, a recorded payment below that amount is associated with a higher default rate than a recorded payment at least as large as the statement amount.",
-            "test_name": "Chi-square, payment relative to the statement amount",
-            "statistic": stat,
-            "p_value": p_value,
-            "group_a_rate": short_rate,
-            "group_b_rate": covered_rate,
-            "conclusion": _directed(short_rate > covered_rate, p_value, text, text),
-        }
-    )
 
-    # Hypothesis 4: Compare customers with low and high credit limits.
-    limit_q = pd.qcut(frame["limit_bal"], 4, labels=False, duplicates="drop")
-    low_limit = limit_q == limit_q.min()
-    high_limit = limit_q == limit_q.max()
-    stat, p_value, low_rate, high_rate = _rates_table(y[low_limit], y[high_limit])
-    text = (
-        f"Lowest credit-limit quartile: {_pct(low_rate)} (n={int(low_limit.sum()):,}). "
-        f"Highest quartile: {_pct(high_rate)} (n={int(high_limit.sum()):,}). "
-        f"Chi-square {stat:.1f}, p {_p_text(p_value)}."
-    )
-    results.append(
-        {
-            "hypothesis_id": 4,
-            "statement": "Customers in the lowest credit-limit quartile default more often than those in the highest quartile.",
-            "test_name": "Chi-square, credit-limit quartiles",
-            "statistic": stat,
-            "p_value": p_value,
-            "group_a_rate": low_rate,
-            "group_b_rate": high_rate,
-            "conclusion": _directed(low_rate > high_rate, p_value, text, text),
-        }
-    )
+def protected_matrix(customers: pd.DataFrame, features: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
+    """Model matrix that also contains age, sex, education, and marriage.
 
-    # Hypothesis 5: Check whether default rates differ across education groups.
-    labels = {1: "Graduate school", 2: "University", 3: "High school", 4: "Other"}
-    rows = []
-    rate_bits = []
-    for code, label in labels.items():
-        mask = frame["education"] == code
-        defaults = int(y[mask].sum())
-        total = int(mask.sum())
-        if total == 0:
-            continue
-        rows.append([total - defaults, defaults])
-        rate_bits.append(f"{label} {100 * defaults / total:.1f}% (n={total:,})")
-    table = np.array(rows)
-    stat, p_value, _, _ = chi2_contingency(table, correction=False)
-    rates = []
-    for code in labels:
-        mask = frame["education"] == code
-        if mask.any():
-            rates.append(float(y[mask].mean()))
-    detail = "; ".join(rate_bits) + f". Chi-square {float(stat):.1f}, p {_p_text(float(p_value))}."
-    if float(p_value) < 0.05:
-        conclusion = f"Supported. Default rates differ by education. {detail}"
-    else:
-        conclusion = f"Not supported at the 5% level. {detail}"
-    results.append(
+    Used only for the side-by-side comparison. The deployed score does not use it.
+    """
+    # Start with the normal model features.
+    base = features[MODEL_FEATURES].to_numpy(dtype=float)
+
+    # Add protected attributes for the separate comparison and fairness analysis.
+    extra = pd.DataFrame(
         {
-            "hypothesis_id": 5,
-            "statement": "The next-month default rate differs across education groups.",
-            "test_name": "Chi-square, education vs default",
-            "statistic": float(stat),
-            "p_value": float(p_value),
-            "group_a_rate": float(min(rates)),
-            "group_b_rate": float(max(rates)),
-            "conclusion": conclusion,
+            "age": customers["age"].astype(float),
+            "sex_male": (customers["sex"] == 1).astype(float),
+            "edu_graduate": (customers["education"] == 1).astype(float),
+            "edu_university": (customers["education"] == 2).astype(float),
+            "edu_high_school": (customers["education"] == 3).astype(float),
+            "married": (customers["marriage"] == 1).astype(float),
+            "single": (customers["marriage"] == 2).astype(float),
         }
     )
-    return results
+    names = MODEL_FEATURES + list(extra.columns)
+    matrix = np.column_stack([base, extra.to_numpy(dtype=float)])
+    return matrix, names
