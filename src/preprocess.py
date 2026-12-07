@@ -1,3 +1,6 @@
+# Reads and cleans the original dataset.
+# Checks data quality and prepares the cleaned data.
+
 """Load the UCI file and apply the documented cleaning rules."""
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from src.config import (
     UCI_URL,
 )
 
-# Compact keys after letters, digits only, so "PAY_0" and "default payment next month" match.
+# Convert different versions of column names into one standard format.
 COLUMN_KEYS = {
     "id": "customer_id",
     "limitbal": "limit_bal",
@@ -24,7 +27,7 @@ COLUMN_KEYS = {
     "education": "education",
     "marriage": "marriage",
     "age": "age",
-    "pay0": "pay_1",  # the public file misnames the most recent month as PAY_0
+    "pay0": "pay_1",  # The public file names the latest month PAY_0.
     "pay1": "pay_1",
     "pay2": "pay_2",
     "pay3": "pay_3",
@@ -46,6 +49,7 @@ COLUMN_KEYS = {
     "defaultpaymentnextmonth": "default_next_month",
 }
 
+# Descriptions of the dataset columns, used in the project dashboard.
 DICTIONARY = [
     ("customer_id", "Customer identifier in the public file", "Integer. Not used as a model feature."),
     ("limit_bal", "Credit limit", "New Taiwan dollars. Must be greater than zero."),
@@ -88,6 +92,7 @@ def ensure_raw_file(path=RAW_PATH) -> None:
 
 
 def _compact(name: object) -> str:
+    # Remove spaces and symbols to make column names easier to match.
     return "".join(ch for ch in str(name).lower() if ch.isalnum())
 
 
@@ -103,6 +108,7 @@ def standardise_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def read_raw(path=RAW_PATH) -> pd.DataFrame:
+    # Read either a CSV file or the original Excel dataset.
     ensure_raw_file(path)
     if path.suffix.lower() == ".csv":
         frame = standardise_columns(pd.read_csv(path))
@@ -128,14 +134,17 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     checks: list[dict] = []
     checks.append(_check("rows_read", "pass", f"{len(df):,} rows read before cleaning."))
 
+    # Check that all required dataset columns are available.
     needed = ["customer_id", "limit_bal", "sex", "education", "marriage", "age", *PAY_COLS, *BILL_COLS, *PAMT_COLS, "default_next_month"]
     missing = [col for col in needed if col not in df.columns]
     if missing:
         raise ValueError(f"Missing columns after renaming: {missing}")
 
+    # Convert the required columns into numeric values.
     for col in needed:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
+    # Remove duplicate customer records.
     duplicate_ids = int(df["customer_id"].duplicated().sum())
     checks.append(
         _check(
@@ -146,6 +155,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     )
     df = df.drop_duplicates(subset=["customer_id"], keep="first")
 
+    # Check and remove rows with missing required values.
     missing_cells = int(df[needed].isna().sum().sum())
     checks.append(
         _check(
@@ -156,6 +166,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     )
     df = df.dropna(subset=needed)
 
+    # Replace undocumented education and marriage codes with the "other" category.
     edu_bad = int((~df["education"].isin([1, 2, 3, 4])).sum())
     mar_bad = int((~df["marriage"].isin([1, 2, 3])).sum())
     df["education"] = df["education"].where(df["education"].isin([1, 2, 3, 4]), 4)
@@ -175,6 +186,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
         )
     )
 
+    # Keep only the documented sex codes.
     sex_bad = int((~df["sex"].isin([1, 2])).sum())
     checks.append(
         _check(
@@ -185,6 +197,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     )
     df = df[df["sex"].isin([1, 2])]
 
+    # Check repayment status values against the documented range.
     pay_bad = int((~df[PAY_COLS].isin(list(range(-2, 10)))).sum().sum())
     checks.append(
         _check(
@@ -194,6 +207,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
         )
     )
 
+    # Remove customers whose credit limit is zero or negative.
     nonpositive_limit = int((df["limit_bal"] <= 0).sum())
     checks.append(
         _check(
@@ -204,6 +218,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     )
     df = df[df["limit_bal"] > 0]
 
+    # Negative bill amounts are valid credits, so they are kept.
     negative_bills = int((df[BILL_COLS] < 0).sum().sum())
     checks.append(
         _check(
@@ -213,6 +228,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
         )
     )
 
+    # Check for ages outside the expected range.
     age_odd = int(((df["age"] < 18) | (df["age"] > 100)).sum())
     checks.append(
         _check(
@@ -222,6 +238,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
         )
     )
 
+    # Keep only valid target values: 0 means no default and 1 means default.
     target_bad = int((~df["default_next_month"].isin([0, 1])).sum())
     checks.append(
         _check(
@@ -232,6 +249,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     )
     df = df[df["default_next_month"].isin([0, 1])]
 
+    # Add source and split information, then set the correct data types.
     df["source"] = "uci"
     df["data_split"] = "unassigned"
     for col in ["customer_id", "sex", "education", "marriage", "age", *PAY_COLS, "default_next_month"]:
@@ -239,6 +257,7 @@ def clean_frame(raw: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     for col in ["limit_bal", *BILL_COLS, *PAMT_COLS]:
         df[col] = df[col].astype(float)
 
+    # Arrange the final customer table and record data quality results.
     df = df[CUSTOMER_COLS].sort_values("customer_id").reset_index(drop=True)
     default_rate = float(df["default_next_month"].mean()) if len(df) else float("nan")
     full = len(df) == 30000
