@@ -1,3 +1,6 @@
+# Runs the Streamlit dashboard.
+# Displays customer data, predictions and evaluation results.
+
 """Streamlit dashboard for the credit default study."""
 
 from __future__ import annotations
@@ -18,14 +21,14 @@ from src.config import (
     MODEL_PATH,
     SEX_LABELS,
 )
-from src.database import connect, insert_manual, meta_dict, now_pkt, read_sql
+from src.database import connect, insert_manual, meta_dict, now_uk, read_sql
 from src.features import add_features
 from src.modeling import risk_tier, score_features
 
 # ---------------------------------------------------------------------------
 # Palette and labels
-# ---------------------------------------------------------------------------
 
+# Define the colours used throughout the dashboard to keep its design consistent.
 INK = "#1e1a20"
 MUTED = "#6c6570"
 LINE = "#e2dde3"
@@ -42,7 +45,7 @@ STEEL = "#b9a7b8"
 LOW = "#6a8f6b"
 MED = "#c99a3b"
 HIGH = "#c8553d"
-
+	# Give technical feature names simple labels that users can understand in charts and tables
 FEATURE_TITLES = {
     "log_limit": "Log credit limit",
     "pay_1": "Status, most recent month",
@@ -62,14 +65,14 @@ FEATURE_TITLES = {
     "bill_trend": "Bill change over six months",
     "payment_trend": "Payment change over six months",
 }
-
+# Define readable names for the training, validation, test and fictional customer data splits.
 SPLIT_LABELS = {
     "train_fit": "Training fit",
     "validation": "Validation",
     "test": "Held-out test",
     "manual": "Fictional case",
 }
-
+# Convert repayment status numbers into understandable payment descriptions.
 PAY_LABELS = {
     -2: "−2  No consumption",
     -1: "−1  Paid in full",
@@ -83,18 +86,18 @@ PAY_LABELS = {
     7: "7  Seven months late",
     8: "8  Eight months late",
 }
-
+# Define the colours used to display Low, Medium and High risk categories.
 TIER_STYLE = {
     "High": {"fg": "#a8432f", "soft": "#f6e1da"},
     "Medium": {"fg": "#8a6418", "soft": "#f5ead2"},
     "Low": {"fg": "#4f7350", "soft": "#e3ece2"},
 }
-
+# Explain that risk categories are based on the project threshold, not official credit ratings.
 TIER_NOTE = (
     "Low, Medium and High are categories based on the selected threshold. "
     "They are not official credit ratings or lending recommendations."
 )
-
+# Store example customer profiles that users can select on the Score a Profile page.
 PRESETS = {
     "Keeps up": {
         "limit_bal": 200000,
@@ -148,8 +151,8 @@ PRESETS = {
 
 # ---------------------------------------------------------------------------
 # Styling
-# ---------------------------------------------------------------------------
 
+# Store the CSS styling that controls the dashboard layout, colours, headings and cards.
 CSS = f"""
 <style>
 :root {{
@@ -292,15 +295,18 @@ p, li {{ line-height: 1.6; }}
 """
 
 
+# Added explanation: Render a prepared HTML fragment inside the Streamlit page.
 def html(markup: str) -> None:
     """Render raw HTML; strips indentation so Markdown never turns it into a code block."""
     st.markdown(" ".join(line.strip() for line in markup.splitlines() if line.strip()), unsafe_allow_html=True)
 
 
+# Added explanation: Apply the dashboard styling defined in the CSS string above.
 def inject_css() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
 
 
+# Added explanation: Set shared Plotly defaults so charts use the same fonts, colours and spacing.
 def register_plot_theme() -> None:
     axis = dict(
         showgrid=False,
@@ -329,10 +335,12 @@ def register_plot_theme() -> None:
     pio.templates.default = "study"
 
 
+# Added explanation: Display a Plotly figure without the interactive toolbar.
 def show_chart(fig: go.Figure) -> None:
     st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False})
 
 
+# Added explanation: Show the small section label, main heading and optional introduction for a page.
 def page_head(kicker: str, title: str, lede: str | None = None) -> None:
     html(
         f"""
@@ -343,6 +351,7 @@ def page_head(kicker: str, title: str, lede: str | None = None) -> None:
     )
 
 
+# Added explanation: Show a consistent subsection heading, with optional explanatory text and figure number.
 def section(title: str, note: str | None = None, num: str | None = None) -> None:
     html(
         f"""
@@ -354,6 +363,7 @@ def section(title: str, note: str | None = None, num: str | None = None) -> None
     )
 
 
+# Added explanation: Render a row of summary cards for the key figures passed into this function.
 def stat_strip(items: list[tuple], small: bool = False) -> None:
     cells = "".join(
         f'<div class="stat"><div class="label">{item[0]}</div><div class="value">{item[1]}</div>'
@@ -369,28 +379,34 @@ def stat_strip(items: list[tuple], small: bool = False) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Added explanation: Open the project database connection once and reuse it across Streamlit reruns.
 @st.cache_resource
 def get_conn():
     return connect(DB_PATH)
 
 
+# Added explanation: Load the trained model artifact once and reuse it for profile scoring.
 @st.cache_resource
 def get_model():
     return joblib.load(MODEL_PATH)
 
 
+# Added explanation: Format a decimal value as a percentage for display.
 def pct(value: float) -> str:
     return f"{100 * value:.1f}%"
 
 
+# Added explanation: Format a number as New Taiwan Dollars for display.
 def ntd(value: float) -> str:
     return f"NT${value:,.0f}"
 
 
+# Added explanation: Convert a repayment-status code into its human-readable label.
 def pay_caption(value: int) -> str:
     return PAY_LABELS.get(int(value), str(value))
 
 
+# Added explanation: Check that the database and trained model exist, then load the study results.
 def require_study():
     if not DB_PATH.exists() or not MODEL_PATH.exists():
         st.error(
@@ -411,6 +427,7 @@ def require_study():
     return conn, meta, runs, get_model()
 
 
+# Added explanation: Render the common dashboard header and its research-use warning.
 def masthead() -> None:
     html(
         """
@@ -422,6 +439,7 @@ def masthead() -> None:
     )
 
 
+# Added explanation: Show the deployed model, test AUC, threshold and dataset reference at the bottom.
 def footer(meta) -> None:
     model = MODEL_LABELS.get(meta["selected_model"], meta["selected_model"])
     html(
@@ -439,6 +457,7 @@ def footer(meta) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Added explanation: Break a long chart label into shorter lines so it fits on the chart.
 def _wrap(label: str, width: int = 12) -> str:
     lines, current = [], ""
     for word in str(label).split():
@@ -451,6 +470,7 @@ def _wrap(label: str, width: int = 12) -> str:
     return "<br>".join(lines)
 
 
+# Added explanation: Build a bar chart of default rates for the supplied customer groups.
 def _rate_bars(frame: pd.DataFrame, x_title: str, colour: str, floor: float) -> go.Figure:
     fig = go.Figure(
         go.Bar(
@@ -470,6 +490,7 @@ def _rate_bars(frame: pd.DataFrame, x_title: str, colour: str, floor: float) -> 
     return fig
 
 
+# Added explanation: Calculate historical default rates for groups based on repayment delay.
 def chart_delay(conn) -> go.Figure:
     frame = read_sql(
         conn,
@@ -494,6 +515,7 @@ def chart_delay(conn) -> go.Figure:
     return _rate_bars(frame, "Worst repayment status in six months", BRAND, 0.75)
 
 
+# Added explanation: Calculate historical default rates for groups based on credit utilisation.
 def chart_util(conn) -> go.Figure:
     frame = read_sql(
         conn,
@@ -519,6 +541,7 @@ def chart_util(conn) -> go.Figure:
     return _rate_bars(frame, "Recent bill as a share of the credit limit", BRAND, 0.55)
 
 
+# Added explanation: Build the overview page with dataset size, model performance and study workflow.
 def page_overview(conn, meta, runs) -> None:
     selected = runs[runs["selected"] == 1].iloc[0]
     customers = int(meta["n_rows"])
@@ -624,6 +647,7 @@ Sex, education, marital status, and age are not inputs to the score.
 # ---------------------------------------------------------------------------
 
 
+# Added explanation: Add a parameterised SQL filter only when the user selected values for that field.
 def _in_clause(column: str, values: list, clauses: list, params: list) -> None:
     if not values:
         return
@@ -632,6 +656,7 @@ def _in_clause(column: str, values: list, clauses: list, params: list) -> None:
     params.extend(values)
 
 
+# Added explanation: Build the customer browser, apply filters and let the user open a customer record.
 def page_customers(conn) -> None:
     page_head(
         "Customers",
@@ -774,6 +799,7 @@ def page_customers(conn) -> None:
     render_customer(row.iloc[0])
 
 
+# Added explanation: Display one customer’s details, saved score and six-month payment history.
 def render_customer(row: pd.Series) -> None:
     split = SPLIT_LABELS.get(row["data_split"], row["data_split"])
     observed = "No outcome" if pd.isna(row["default_next_month"]) else (
@@ -850,6 +876,7 @@ def render_customer(row: pd.Series) -> None:
         show_chart(fig)
 
 
+# Added explanation: Display the predicted default probability, risk tier and decision threshold.
 def show_score_card(probability: float, threshold: float, tier: str, model_name: str) -> None:
     style = TIER_STYLE.get(tier, {"fg": INK, "soft": "#ebe6ea"})
     flagged = probability >= threshold
@@ -881,6 +908,7 @@ def show_score_card(probability: float, threshold: float, tier: str, model_name:
 # ---------------------------------------------------------------------------
 
 
+# Added explanation: Convert the scoring form values into the raw customer record expected by the project.
 def _record_from_state() -> dict:
     def month(index: int, field: str, recent_key: str):
         if st.session_state.get("earlier_same", True) and index > 1:
@@ -908,6 +936,7 @@ def _record_from_state() -> dict:
     return row
 
 
+# Added explanation: Set initial values for the scoring form when it is first opened.
 def _ensure_score_state() -> None:
     base = dict(PRESETS["Keeps up"])
     for key, value in base.items():
@@ -918,6 +947,7 @@ def _ensure_score_state() -> None:
         st.session_state.setdefault(f"pay_amt{index}", base["pay_amt1"])
 
 
+# Added explanation: Fill the scoring form with one of the example fictional customer profiles.
 def _apply_preset(name: str) -> None:
     for key, value in PRESETS[name].items():
         st.session_state[key] = value
@@ -935,6 +965,7 @@ def _apply_preset(name: str) -> None:
     st.rerun()
 
 
+# Added explanation: Build the fictional-profile scoring page and optionally save the scored case.
 def page_score(conn, artifact) -> None:
     page_head(
         "Scoring",
@@ -1040,7 +1071,7 @@ def page_score(conn, artifact) -> None:
                 threshold,
                 artifact["model_name"],
             )
-            st.success(f"Saved as customer {customer_id} at {now_pkt()}. Rebuilding the study deletes fictional cases.")
+            st.success(f"Saved as customer {customer_id} at {now_uk()}. Rebuilding the study deletes fictional cases.")
 
     saved = read_sql(
         conn,
@@ -1073,6 +1104,7 @@ def page_score(conn, artifact) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Added explanation: Compare model results and display the selected model’s evaluation charts.
 def page_models(conn, meta, runs) -> None:
     page_head(
         "Models",
@@ -1220,6 +1252,7 @@ def page_models(conn, meta, runs) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Added explanation: Compare model outcomes across groups and display feature and error summaries.
 def page_fairness(conn, runs) -> None:
     page_head(
         "Fairness",
@@ -1292,6 +1325,7 @@ def page_fairness(conn, runs) -> None:
     st.dataframe(profile_view, hide_index=True, width="stretch")
 
 
+# Added explanation: Plot feature importance or signed logistic-regression coefficients for a model.
 def _importance_chart(conn, model_name: str, absolute: bool) -> None:
     frame = read_sql(conn, "SELECT * FROM feature_importance WHERE model_name = ?", [model_name])
     if frame.empty:
@@ -1325,6 +1359,7 @@ def _importance_chart(conn, model_name: str, absolute: bool) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Added explanation: Display data-quality checks, hypothesis-test results and the field dictionary.
 def page_data(conn, meta) -> None:
     page_head(
         "Data",
@@ -1397,6 +1432,7 @@ and deletes fictional cases.
 # ---------------------------------------------------------------------------
 
 
+# Added explanation: Configure the Streamlit app, load the study and connect the dashboard pages.
 def main() -> None:
     st.set_page_config(page_title="Credit default study", layout="wide")
     inject_css()
